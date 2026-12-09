@@ -41,7 +41,9 @@ if yeni:
         except Exception:
             zaman = x.get('tarih', '')
         govde = f"{zaman}: {x.get('baslik','')}"
-        baslik = f"{x['ekleyenAd']} yeni program ekledi" if x.get('ekleyenAd') else 'Yeni program eklendi'
+        u = x.get('ekleyen')
+        kim = kul[u].get('ad') if u in kul else ('Ebubekir' if u else '')
+        baslik = f"{kim} program ekledi" if kim else 'Yeni program eklendi'
         for ad, c in cih:
             if c.get('uid') == x.get('ekleyen') or kul.get(c.get('uid'), {}).get('durum') == 'kapali': continue
             m = {'message': {'token': c.get('token'), 'webpush': {
