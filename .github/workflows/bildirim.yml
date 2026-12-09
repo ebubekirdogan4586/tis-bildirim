@@ -1,0 +1,35 @@
+name: bildirim
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  id-token: write
+concurrency:
+  group: bildirim
+  cancel-in-progress: false
+jobs:
+  gonder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - id: g
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/381254963588/locations/global/workloadIdentityPools/github/providers/github
+          service_account: bildirim@tis-takip-b0201.iam.gserviceaccount.com
+          token_format: access_token
+          create_credentials_file: false
+      - name: Bildirim gonder
+        run: python3 bildir.py
+        env:
+          TOKEN: ${{ steps.g.outputs.access_token }}
+      - name: Zamanlayiciyi canli tut
+        run: |
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt 3888000 ]; then
+            git config user.name tis-bildirim
+            git config user.email tis-bildirim@users.noreply.github.com
+            date -u > canli.txt && git add canli.txt && git commit -qm "canli tut" && git push -q
+          fi
