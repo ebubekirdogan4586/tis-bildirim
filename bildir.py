@@ -21,7 +21,7 @@ def liste(c):
 def alan(d): return {k: deg(v) for k, v in d.get('fields', {}).items()}
 AY = ['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık']
 GUN = ['Pazartesi','Salı','Çarşamba','Perşembe','Cuma','Cumartesi','Pazar']
-bugun = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).date().isoformat()
+bugun = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).date().isoformat()
 prog = {d['name'].rsplit('/', 1)[1]: alan(d) for d in liste('program')}
 try:
     gorulen = set(alan(rq(f'{B}/ayarlar/bildirim')).get('gorulen') or [])
@@ -40,11 +40,12 @@ if yeni:
             zaman = f"{t.day} {AY[t.month-1]} {GUN[t.weekday()]}" + (f", {x['saat']}" if x.get('saat') else '')
         except Exception:
             zaman = x.get('tarih', '')
-        govde = f"{zaman}: {x.get('baslik','')}" + (f" ({x['ekleyenAd']} ekledi)" if x.get('ekleyenAd') else '')
+        govde = f"{zaman}: {x.get('baslik','')}"
+        baslik = f"{x['ekleyenAd']} yeni program ekledi" if x.get('ekleyenAd') else 'Yeni program eklendi'
         for ad, c in cih:
             if c.get('uid') == x.get('ekleyen') or kul.get(c.get('uid'), {}).get('durum') == 'kapali': continue
             m = {'message': {'token': c.get('token'), 'webpush': {
-                'notification': {'title': 'Yeni program eklendi', 'body': govde[:300], 'icon': '/ikon192.png', 'tag': 'p-' + i},
+                'notification': {'title': baslik[:100], 'body': govde[:300], 'icon': '/ikon192.png', 'tag': 'p-' + i},
                 'fcm_options': {'link': f'https://{P}.firebaseapp.com/#program'}}}}
             try:
                 rq(f'https://fcm.googleapis.com/v1/projects/{P}/messages:send', m); gonderilen += 1
