@@ -1,6 +1,7 @@
 # TİS Takip bildirimleri. Her 5 dakikada bir çalışır.
 # 1) Yeni program veya not eklenince ekleyen hariç herkese bildirir.
 # 2) Saati belli program ve TİS oturumlarından 1 saat ve 30 dakika önce herkese hatırlatır.
+# 3) Talimatlar: yeni talimat yöneticiye, durum değişikliği talimatı verene, teslim hatırlatması yöneticiye gider.
 # Günlüğe yalnızca sayılar yazılır; program bilgisi yazılmaz.
 import os, json, datetime, urllib.request, urllib.error
 P = 'tis-takip-b0201'
@@ -27,24 +28,34 @@ AY = ['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eyl
 GUN = ['Pazartesi','Salı','Çarşamba','Perşembe','Cuma','Cumartesi','Pazar']
 simdi = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).replace(tzinfo=None)
 bugun = simdi.date().isoformat()
+yarin = (simdi.date() + datetime.timedelta(days=1)).isoformat()
 prog = {no(d): alan(d) for d in liste('program')}
 try:
     dur = alan(rq(f'{B}/ayarlar/bildirim'))
     gorulen, hatir, ilk = set(dur.get('gorulen') or []), set(dur.get('hatir') or []), False
+    tgor, tilk = set(dur.get('talimat') or []), 'talimat' not in dur
 except urllib.error.HTTPError as e:
     if e.code != 404: raise
     gorulen, hatir, ilk = set(), set(), True
+    tgor, tilk = set(), True
 kul = {no(d): alan(d) for d in liste('kullanicilar')}
 cih = [(d['name'], alan(d)) for d in liste('cihaz')]
 sayi = {'gonderilen': 0, 'silinen': 0}
 def kim(u): return kul[u].get('ad') if u in kul else ('Ebubekir' if u else '')
-def gonder(baslik, govde, etiket, haric=None):
+def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=False):
+    # kime: None = herkes, 'yonetici' = yalnızca yönetici, başka değer = o kullanıcı (uid)
     for ad, c in cih:
-        if haric and c.get('uid') == haric: continue
-        if kul.get(c.get('uid'), {}).get('durum') == 'kapali': continue
+        u = c.get('uid')
+        if haric and u == haric: continue
+        if kime == 'yonetici' and u in kul: continue
+        if kime not in (None, 'yonetici') and u != kime: continue
+        if kul.get(u, {}).get('durum') == 'kapali': continue
+        n = {'title': baslik[:100], 'body': govde[:300], 'icon': '/ikon192.png', 'tag': etiket}
+        if acil: n.update({'requireInteraction': True, 'renotify': True, 'vibrate': [300, 100, 300, 100, 300]})
         m = {'message': {'token': c.get('token'), 'webpush': {
-            'notification': {'title': baslik[:100], 'body': govde[:300], 'icon': '/ikon192.png', 'tag': etiket},
-            'fcm_options': {'link': f'https://{P}.firebaseapp.com/#program'}}}}
+            'headers': {'Urgency': 'high'} if acil else {},
+            'notification': n,
+            'fcm_options': {'link': f'https://{P}.firebaseapp.com/{link}'}}}}
         try:
             rq(f'https://fcm.googleapis.com/v1/projects/{P}/messages:send', m); sayi['gonderilen'] += 1
         except urllib.error.HTTPError as e:
@@ -95,7 +106,30 @@ for i, tarih, saat, baslik, yer in olay:
             if esik == 30: yeni_hatir.add(f'{i}|{tarih}|{saat}|60')
             break
 yeni_hatir |= {a for a in hatir if f'|{bugun}|' in a}
-if ilk or set(prog) != gorulen or yeni_hatir != hatir:
+# 3) Talimatlar
+tal = {no(d): alan(d) for d in liste('talimatlar')}
+yeni_tgor, tsay = set(), 0
+DURUM = {'alindi': 'talimatınızı gördü', 'yapiliyor': 'talimatınız üzerinde çalışıyor', 'yapildi': 'talimatınızı tamamladı'}
+for i, x in tal.items():
+    d, metin, ver = x.get('durum') or 'yeni', x.get('metin', ''), x.get('veren')
+    teslim, acil = x.get('teslim') or '', x.get('oncelik') == 'acil'
+    a = f'{i}|{d}'
+    yeni_tgor.add(a)
+    if a not in tgor and not tilk:
+        if d == 'yeni':
+            bas = f"ACİL TALİMAT: {x.get('verenAd') or kim(ver)}" if acil else f"{x.get('verenAd') or kim(ver)} talimat verdi"
+            gonder(bas, metin + (f" (Teslim: {zaman(teslim, '')})" if teslim else ''), 't-' + i, kime='yonetici', link='#talimat', acil=acil); tsay += 1
+        elif d in DURUM and ver:
+            gonder(f"Ebubekir {DURUM[d]}", metin, 'td-' + i, kime=ver, link='#talimat'); tsay += 1
+    if d != 'yapildi' and teslim and simdi.hour >= 9:
+        for gun, yazi in ((bugun, 'Teslim bugün'), (yarin, 'Teslim yarın')):
+            r = f'{i}|r|{gun}'
+            if teslim == gun:
+                if r not in tgor and not tilk:
+                    gonder(f"{yazi}: {x.get('verenAd') or kim(ver)} talimatı", metin, 'tr-' + i, kime='yonetici', link='#talimat', acil=acil); tsay += 1
+                yeni_tgor.add(r)
+    yeni_tgor |= {r for r in tgor if r.startswith(f'{i}|r|')}
+if ilk or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk:
     v = lambda S: {'arrayValue': {'values': [{'stringValue': s} for s in sorted(S)]}}
-    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir)}}, 'PATCH')
-print('yeni:', yeni, 'hatırlatma:', hat, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
+    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor)}}, 'PATCH')
+print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
