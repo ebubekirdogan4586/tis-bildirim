@@ -2,6 +2,8 @@
 # 1) Yeni program veya not eklenince ekleyen hariç herkese bildirir.
 # 2) Saati belli program ve TİS oturumlarından 1 saat ve 30 dakika önce herkese hatırlatır.
 # 3) Talimatlar: yeni talimat yöneticiye, durum değişikliği talimatı verene, teslim hatırlatması yöneticiye gider.
+# 4) Temsilci talepleri: yeni talep yönetime, İnceleniyor / Çözüldü talebi gönderen temsilciye gider.
+#    Temsilciler program, not ve hatırlatma bildirimi almaz.
 # Günlüğe yalnızca sayılar yazılır; program bilgisi yazılmaz.
 import os, json, datetime, urllib.request, urllib.error
 P = 'tis-takip-b0201'
@@ -34,19 +36,23 @@ try:
     dur = alan(rq(f'{B}/ayarlar/bildirim'))
     gorulen, hatir, ilk = set(dur.get('gorulen') or []), set(dur.get('hatir') or []), False
     tgor, tilk = set(dur.get('talimat') or []), 'talimat' not in dur
+    pgor, pilk = set(dur.get('talep') or []), 'talep' not in dur
 except urllib.error.HTTPError as e:
     if e.code != 404: raise
     gorulen, hatir, ilk = set(), set(), True
     tgor, tilk = set(), True
+    pgor, pilk = set(), True
 kul = {no(d): alan(d) for d in liste('kullanicilar')}
 cih = [(d['name'], alan(d)) for d in liste('cihaz')]
+tem = {u for u, k in kul.items() if k.get('rol') == 'temsilci'}
 sayi = {'gonderilen': 0, 'silinen': 0}
 def kim(u): return kul[u].get('ad') if u in kul else ('Ebubekir' if u else '')
 def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=False):
-    # kime: None = herkes, 'yonetici' = yalnızca yönetici, başka değer = o kullanıcı (uid)
+    # kime: None = yönetim (temsilciler hariç herkes), 'yonetici' = yalnızca yönetici, başka değer = o kullanıcı (uid)
     for ad, c in cih:
         u = c.get('uid')
         if haric and u == haric: continue
+        if kime is None and u in tem: continue
         if kime == 'yonetici' and u in kul: continue
         if kime not in (None, 'yonetici') and u != kime: continue
         if kul.get(u, {}).get('durum') == 'kapali': continue
@@ -129,7 +135,23 @@ for i, x in tal.items():
                     gonder(f"{yazi}: {x.get('verenAd') or kim(ver)} talimatı", metin, 'tr-' + i, kime='yonetici', link='#talimat', acil=acil); tsay += 1
                 yeni_tgor.add(r)
     yeni_tgor |= {r for r in tgor if r.startswith(f'{i}|r|')}
-if ilk or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk:
+# 4) Temsilci talepleri
+tlp = {no(d): alan(d) for d in liste('talepler')}
+yeni_pgor, psay = set(), 0
+for i, x in tlp.items():
+    d, konu, gon = x.get('durum') or 'yeni', x.get('konu', ''), x.get('gonderen')
+    a = f'{i}|{d}'
+    yeni_pgor.add(a)
+    if a in pgor or pilk: continue
+    if d == 'yeni':
+        gonder(f"Yeni temsilci talebi: {x.get('isyeriAd', '')}", f"{x.get('gonderenAd', '')}: {konu}", 'tp-' + i, link='#talepler'); psay += 1
+    elif d in ('inceleniyor', 'cozuldu') and gon in kul:
+        if d == 'inceleniyor':
+            gonder('Talebiniz inceleniyor', konu, 'tpd-' + i, kime=gon, link='#taleplerim')
+        else:
+            gonder('Talebiniz çözüldü', f"{konu}: {x.get('cozumNot', '')}", 'tpd-' + i, kime=gon, link='#taleplerim')
+        psay += 1
+if ilk or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
     v = lambda S: {'arrayValue': {'values': [{'stringValue': s} for s in sorted(S)]}}
-    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor)}}, 'PATCH')
-print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
+    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor)}}, 'PATCH')
+print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
