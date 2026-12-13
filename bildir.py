@@ -3,9 +3,11 @@
 # 2) Saati belli program ve TİS oturumlarından 1 saat ve 30 dakika önce herkese hatırlatır.
 # 3) Talimatlar: yeni talimat yöneticiye, durum değişikliği talimatı verene, teslim hatırlatması yöneticiye gider.
 # 4) Temsilci talepleri: yeni talep yönetime, İnceleniyor / Çözüldü talebi gönderen temsilciye gider.
+# 5) Sabah özeti: hafta içi 08:30'da yalnızca yöneticiye o günün programı ve 15 gün içindeki yasal süreler.
+#    Süreler uygulamanın kendi hesabıyla bulunur (sabah.js, canlı index.html).
 #    Temsilciler program, not ve hatırlatma bildirimi almaz.
 # Günlüğe yalnızca sayılar yazılır; program bilgisi yazılmaz.
-import os, json, datetime, urllib.request, urllib.error
+import os, json, datetime, subprocess, tempfile, urllib.request, urllib.error
 P = 'tis-takip-b0201'
 B = f'https://firestore.googleapis.com/v1/projects/{P}/databases/(default)/documents'
 T = os.environ['TOKEN']
@@ -37,11 +39,13 @@ try:
     gorulen, hatir, ilk = set(dur.get('gorulen') or []), set(dur.get('hatir') or []), False
     tgor, tilk = set(dur.get('talimat') or []), 'talimat' not in dur
     pgor, pilk = set(dur.get('talep') or []), 'talep' not in dur
+    sabah = dur.get('sabah') or ''
 except urllib.error.HTTPError as e:
     if e.code != 404: raise
     gorulen, hatir, ilk = set(), set(), True
     tgor, tilk = set(), True
     pgor, pilk = set(), True
+    sabah = ''
 kul = {no(d): alan(d) for d in liste('kullanicilar')}
 cih = [(d['name'], alan(d)) for d in liste('cihaz')]
 tem = {u for u, k in kul.items() if k.get('rol') == 'temsilci'}
@@ -88,8 +92,9 @@ if not ilk:
             gonder(f"{k} program ekledi" if k else 'Yeni program eklendi', f"{zaman(x.get('tarih'), x.get('saat'))}: {x.get('baslik','')}", 'p-' + i, x.get('ekleyen')); yeni += 1
 # 2) Saatli hatırlatmalar (1 saat ve 30 dakika önce)
 olay = [(i, x.get('tarih'), x.get('saat'), x.get('baslik', ''), x.get('yer', '')) for i, x in prog.items() if x.get('tur') != 'not']
+isy = []
 for d in liste('isyerleri'):
-    w = alan(d)
+    w = alan(d); isy.append(dict(w, id=no(d)))
     for j, o in enumerate(sorted(w.get('oturumlar') or [], key=lambda o: o.get('tarih') or '')):
         if isinstance(o, dict):
             olay.append((f"o-{no(d)}-{o.get('tarih')}-{o.get('saat')}", o.get('tarih'), o.get('saat'), f"{w.get('ad','')}, {j+1}. TİS oturumu", o.get('yer', '')))
@@ -151,7 +156,28 @@ for i, x in tlp.items():
         else:
             gonder('Talebiniz çözüldü', f"{konu}: {x.get('cozumNot', '')}", 'tpd-' + i, kime=gon, link='#taleplerim')
         psay += 1
-if ilk or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
+# 5) Sabah özeti
+yeni_sabah, ssay = sabah, 0
+if not ilk and sabah != bugun and simdi.weekday() < 5 and (8, 30) <= (simdi.hour, simdi.minute) and simdi.hour < 12:
+    bp = sorted(((s or ''), b) for _, t, s, b, _ in olay if t == bugun)
+    parca = ['Bugün: ' + '; '.join((f'{s} ' if s else '') + b for s, b in bp) if bp else 'Bugün program yok']
+    try:
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as fh: json.dump(isy, fh)
+        S = json.loads(subprocess.run(['node', 'sabah.js', fh.name], capture_output=True, text=True, timeout=60,
+                                      env=dict(os.environ, TZ='Europe/Istanbul'), check=True).stdout)
+        S = sorted((x for x in S if -30 <= x['k'] <= 15 and 'oturum' not in x['ad']), key=lambda x: (not x['kr'], x['d']))
+        if S:
+            gun = lambda k: 'bugün' if k == 0 else (f'{-k} gün geçti' if k < 0 else f'{k} gün')
+            parca.append(f'Yasal süre ({len(S)}): ' + '; '.join(f"{'⚠ ' if x['kr'] else ''}{x['isyeri']} – {x['ad'].replace(', yetki düşer', '')}, {gun(x['k'])}" for x in S[:3]) + (' …' if len(S) > 3 else ''))
+        else:
+            parca.append('15 gün içinde yasal süre yok')
+    except Exception as e:
+        print('Sabah süre hesabı hatası:', type(e).__name__)
+        parca.append('Yasal süreler hesaplanamadı, uygulamadan bakın')
+    t = simdi.date()
+    gonder(f'Günaydın · {t.day} {AY[t.month-1]} {GUN[t.weekday()]}', ' · '.join(parca), 's-' + bugun, kime='yonetici', link='#'); ssay = 1
+    yeni_sabah = bugun
+if ilk or yeni_sabah != sabah or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
     v = lambda S: {'arrayValue': {'values': [{'stringValue': s} for s in sorted(S)]}}
-    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor)}}, 'PATCH')
-print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
+    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}}}, 'PATCH')
+print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sabah:', ssay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
