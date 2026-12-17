@@ -22,10 +22,14 @@ jobs:
           service_account: bildirim@tis-takip-b0201.iam.gserviceaccount.com
           token_format: access_token
           create_credentials_file: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Bildirim gonder
         run: python3 bildir.py
         env:
           TOKEN: ${{ steps.g.outputs.access_token }}
+          YONETICI_UID: ${{ vars.YONETICI_UID }}
       - name: Zamanlayiciyi canli tut
         run: |
           if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt 3888000 ]; then

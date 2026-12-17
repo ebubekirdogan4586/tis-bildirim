@@ -11,6 +11,7 @@ import os, json, datetime, subprocess, tempfile, urllib.request, urllib.error
 P = 'tis-takip-b0201'
 B = f'https://firestore.googleapis.com/v1/projects/{P}/databases/(default)/documents'
 T = os.environ['TOKEN']
+YON = os.environ.get('YONETICI_UID', '').strip()
 def rq(u, d=None, m=None):
     r = urllib.request.Request(u, json.dumps(d).encode() if d is not None else None,
         {'Authorization': 'Bearer ' + T, 'Content-Type': 'application/json'}, method=m)
@@ -55,11 +56,14 @@ def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=F
     # kime: None = yönetim (temsilciler hariç herkes), 'yonetici' = yalnızca yönetici, başka değer = o kullanıcı (uid)
     for ad, c in cih:
         u = c.get('uid')
-        if haric and u == haric: continue
+        if not u or (haric and u == haric): continue
+        # Yönetici: YONETICI_UID tanımlıysa yalnızca o; tanımlı değilse eski davranış (kullanicilar'da olmayan).
+        yon = (u == YON) if YON else (u not in kul)
+        # Yönetici dışında yalnızca onaylı kişiler alır: silinen, bekleyen ve kapalı hesaplar almaz.
+        if not yon and kul.get(u, {}).get('durum') != 'onayli': continue
         if kime is None and u in tem: continue
-        if kime == 'yonetici' and u in kul: continue
+        if kime == 'yonetici' and not yon: continue
         if kime not in (None, 'yonetici') and u != kime: continue
-        if kul.get(u, {}).get('durum') == 'kapali': continue
         n = {'title': baslik[:100], 'body': govde[:300], 'icon': '/ikon192.png', 'tag': etiket}
         if acil: n.update({'requireInteraction': True, 'renotify': True, 'vibrate': [300, 100, 300, 100, 300]})
         m = {'message': {'token': c.get('token'), 'webpush': {
@@ -69,7 +73,10 @@ def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=F
         try:
             rq(f'https://fcm.googleapis.com/v1/projects/{P}/messages:send', m); sayi['gonderilen'] += 1
         except urllib.error.HTTPError as e:
-            if e.code in (400, 404):
+            try: hata = e.read().decode('utf-8', 'replace')
+            except Exception: hata = ''
+            # Yalnızca geçersiz/iptal edilmiş token silinir; başka 400 hataları (ör. mesaj biçimi) cihazı silmez.
+            if e.code == 404 or 'UNREGISTERED' in hata or (e.code == 400 and 'registration token' in hata):
                 try: rq('https://firestore.googleapis.com/v1/' + ad, m='DELETE'); sayi['silinen'] += 1
                 except urllib.error.HTTPError: pass
             else:
@@ -163,8 +170,11 @@ if not ilk and sabah != bugun and simdi.weekday() < 5 and (8, 30) <= (simdi.hour
     parca = ['Bugün: ' + '; '.join((f'{s} ' if s else '') + b for s, b in bp) if bp else 'Bugün program yok']
     try:
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as fh: json.dump(isy, fh)
-        S = json.loads(subprocess.run(['node', 'sabah.js', fh.name], capture_output=True, text=True, timeout=60,
-                                      env=dict(os.environ, TZ='Europe/Istanbul'), check=True).stdout)
+        # Canlı sayfadan gelen kod erişim anahtarını görmesin: dar ortam, yalnızca iki dosyayı okuyabilir.
+        js = os.path.abspath('sabah.js')
+        S = json.loads(subprocess.run(['node', '--permission', '--allow-fs-read=' + js, '--allow-fs-read=' + fh.name, js, fh.name],
+                                      capture_output=True, text=True, timeout=60,
+                                      env={'PATH': os.environ.get('PATH', ''), 'TZ': 'Europe/Istanbul'}, check=True).stdout)
         S = sorted((x for x in S if -30 <= x['k'] <= 15 and 'oturum' not in x['ad']), key=lambda x: (not x['kr'], x['d']))
         if S:
             gun = lambda k: 'bugün' if k == 0 else (f'{-k} gün geçti' if k < 0 else f'{k} gün')
