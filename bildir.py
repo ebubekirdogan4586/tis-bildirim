@@ -5,6 +5,8 @@
 # 4) Temsilci talepleri: yeni talep yönetime, İnceleniyor / Çözüldü talebi gönderen temsilciye gider.
 # 5) Sabah özeti: hafta içi 08:30'da yalnızca yöneticiye o günün programı ve 15 gün içindeki yasal süreler.
 #    Süreler uygulamanın kendi hesabıyla bulunur (sabah.js, canlı index.html).
+# 6) Doğum günleri: her sabah 09:00'da yönetim, denetleme, disiplin, komite ve temsilciler birbirinin doğum gününü öğrenir.
+#    Üyelerinki için bildirim gitmez.
 #    Temsilciler program, not ve hatırlatma bildirimi almaz.
 # Günlüğe yalnızca sayılar yazılır; program bilgisi yazılmaz.
 import os, json, datetime, subprocess, tempfile, urllib.request, urllib.error
@@ -41,15 +43,16 @@ try:
     tgor, tilk = set(dur.get('talimat') or []), 'talimat' not in dur
     pgor, pilk = set(dur.get('talep') or []), 'talep' not in dur
     sabah = dur.get('sabah') or ''
+    dogum = dur.get('dogum') or ''
 except urllib.error.HTTPError as e:
     if e.code != 404: raise
     gorulen, hatir, ilk = set(), set(), True
     tgor, tilk = set(), True
     pgor, pilk = set(), True
-    sabah = ''
+    sabah = dogum = ''
 kul = {no(d): alan(d) for d in liste('kullanicilar')}
 cih = [(d['name'], alan(d)) for d in liste('cihaz')]
-tem = {u for u, k in kul.items() if k.get('rol') == 'temsilci'}
+tem = {u for u, k in kul.items() if k.get('rol') != 'yonetim'}  # rolü yönetim olmayan herkes kısıtlı
 sayi = {'gonderilen': 0, 'silinen': 0}
 def kim(u): return kul[u].get('ad') if u in kul else ('Ebubekir' if u else '')
 def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=False):
@@ -61,7 +64,7 @@ def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=F
         yon = (u == YON) if YON else (u not in kul)
         # Yönetici dışında yalnızca onaylı kişiler alır: silinen, bekleyen ve kapalı hesaplar almaz.
         if not yon and kul.get(u, {}).get('durum') != 'onayli': continue
-        if kime is None and u in tem: continue
+        if kime is None and u in tem and not yon: continue
         if kime == 'yonetici' and not yon: continue
         if kime not in (None, 'yonetici') and u != kime: continue
         n = {'title': baslik[:100], 'body': govde[:300], 'icon': '/ikon192.png', 'tag': etiket}
@@ -187,7 +190,24 @@ if not ilk and sabah != bugun and simdi.weekday() < 5 and (8, 30) <= (simdi.hour
     t = simdi.date()
     gonder(f'Günaydın · {t.day} {AY[t.month-1]} {GUN[t.weekday()]}', ' · '.join(parca), 's-' + bugun, kime='yonetici', link='#'); ssay = 1
     yeni_sabah = bugun
-if ilk or yeni_sabah != sabah or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
+# 6) Doğum günleri
+yeni_dogum, dsay = dogum, 0
+if not ilk and dogum != bugun and 9 <= simdi.hour < 12:
+    # Buradaki hata öteki bildirimlerin durum kaydını engellemesin
+    try:
+        t = simdi.date(); artik = (t + datetime.timedelta(days=1)).month
+        gunler = {(t.day, t.month)} | ({(29, 2)} if (t.day, t.month) == (28, 2) and artik == 3 else set())  # 29 Şubat, artık olmayan yılda 28'inde
+        acik = lambda u: u == YON or kul.get(u, {}).get('durum') == 'onayli' or (not YON and u not in kul)
+        D = sorted((x.get('ad') or '', no(d)) for d in liste('dogum') for x in [alan(d)]
+            if x.get('aktif') is True and acik(no(d)) and x.get('t') in ('yk', 'gv') and all(str(x.get(a) or '').isdigit() for a in ('gun', 'ay')) and (int(x['gun']), int(x['ay'])) in gunler)
+        yeni_dogum = bugun  # liste okundu: gönderim yarıda kalsa da aynı gün tekrarlanmaz
+        for u in {c.get('uid') for _, c in cih if c.get('uid')} if D else ():
+            if u != YON and u in kul and kul[u].get('rol') not in ('yonetim', 'temsilci'): continue
+            A = [ad for ad, i in D if i != u and ad]  # kişiye kendi doğum günü bildirilmez
+            if A: gonder('Bugün doğum günü' if len(A) == 1 else f'Bugün {len(A)} doğum günü', ', '.join(A), 'dg-' + bugun, kime=u, link='#dogumgunu'); dsay += 1
+    except Exception as e:
+        print('Doğum günü hatası:', type(e).__name__)
+if ilk or yeni_dogum != dogum or yeni_sabah != sabah or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
     v = lambda S: {'arrayValue': {'values': [{'stringValue': s} for s in sorted(S)]}}
-    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}}}, 'PATCH')
-print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sabah:', ssay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
+    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}, 'dogum': {'stringValue': yeni_dogum}}}, 'PATCH')
+print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sabah:', ssay, 'doğum günü:', dsay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
