@@ -54,7 +54,10 @@ kul = {no(d): alan(d) for d in liste('kullanicilar')}
 cih = [(d['name'], alan(d)) for d in liste('cihaz')]
 tem = {u for u, k in kul.items() if k.get('rol') != 'yonetim'}  # rolü yönetim olmayan herkes kısıtlı
 sayi = {'gonderilen': 0, 'silinen': 0}
-def kim(u): return kul[u].get('ad') if u in kul else ('Ebubekir' if u else '')
+def kim(u):
+    # Yönetici kişi adıyla değil göreviyle görünür
+    a = (kul[u].get('ad') or '') if u in kul else ('Şube Personeli' if u else '')
+    return 'Şube Personeli' if a.lower().startswith('ebubek') else a
 def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=False):
     # kime: None = yönetim (temsilciler hariç herkes), 'yonetici' = yalnızca yönetici, başka değer = o kullanıcı (uid)
     for ad, c in cih:
@@ -141,7 +144,7 @@ for i, x in tal.items():
             bas = f"ACİL TALİMAT: {x.get('verenAd') or kim(ver)}" if acil else f"{x.get('verenAd') or kim(ver)} talimat verdi"
             gonder(bas, metin + (f" (Teslim: {zaman(teslim, '')})" if teslim else ''), 't-' + i, kime='yonetici', link='#talimat', acil=acil); tsay += 1
         elif d in DURUM and ver:
-            gonder(f"Ebubekir {DURUM[d]}", metin, 'td-' + i, kime=ver, link='#talimat'); tsay += 1
+            gonder(f"Şube Personeli {DURUM[d]}", metin, 'td-' + i, kime=ver, link='#talimat'); tsay += 1
     if d != 'yapildi' and teslim and simdi.hour >= 9:
         for gun, yazi in ((bugun, 'Teslim bugün'), (yarin, 'Teslim yarın')):
             r = f'{i}|r|{gun}'
