@@ -12,6 +12,8 @@
 # 9) Manisa bitince aynı betik her şubenin kendi kasası için ayrı çalışır (PROJE, KASA, SITE); 5, 7 ve 8 dışındaki farklar yalnız adrestir.
 #    Hiç bildirim açılmamış ve durdurulmuş şubede bir şey yapılmaz.
 #    Temsilciler program, not ve hatırlatma bildirimi almaz.
+# OKUMA TASARRUFU: program, talimat ve taleplerin tamamı yalnız bir şey değişince okunur. Değişiklik, sayımla ve açık
+#    kayıtlarla anlaşılır (acik_kayitlar). Kişiler ve cihazlar yalnız bildirim gönderilecekse okunur.
 # Günlüğe yalnızca sayılar yazılır; program bilgisi ve şube adı yazılmaz (bu depo herkese açık).
 import os, sys, json, datetime, subprocess, tempfile, urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +38,16 @@ def liste(c):
         o = rq(f'{B}/{c}?pageSize=300' + (f'&pageToken={t}' if t else ''))
         L += o.get('documents', []); t = o.get('nextPageToken')
         if not t: return L
+def sorgu(c, a, op, v):
+    # Yalnız eşleşen kayıtlar okunur (tek alanlı sorgu, ayrıca dizin gerekmez)
+    o = rq(f'{B}:runQuery', {'structuredQuery': {'from': [{'collectionId': c}], 'where': {'fieldFilter': {'field': {'fieldPath': a}, 'op': op, 'value': v}}}})
+    return [x['document'] for x in o if 'document' in x]
+def adet(c, a=None, v=None):
+    # Sayım 1.000 kayda kadar tek okuma sayılır
+    q = {'from': [{'collectionId': c}]}
+    if a: q['where'] = {'fieldFilter': {'field': {'fieldPath': a}, 'op': 'EQUAL', 'value': {'stringValue': v}}}
+    o = rq(f'{B}:runAggregationQuery', {'structuredAggregationQuery': {'structuredQuery': q, 'aggregations': [{'alias': 'n', 'count': {}}]}})
+    return int(o[0]['result']['aggregateFields']['n']['integerValue'])
 def alan(d): return {k: deg(v) for k, v in d.get('fields', {}).items()}
 def no(d): return d['name'].rsplit('/', 1)[1]
 AY = ['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık']
@@ -48,10 +60,9 @@ if SUBE:
         if alan(rq(f'{B}/ayarlar/durum')).get('kapali') is True: print('kapalı'); sys.exit()
     except urllib.error.HTTPError as e:
         if e.code != 404: raise
-    if not liste('cihaz'):
+    if not rq(f'{B}/cihaz?pageSize=1').get('documents'):
         rq(f'{B}/ayarlar/bildirim', m='DELETE')  # sonradan biri açınca ilk çalışma sayılsın, eski kayıtlar topluca gitmesin
         print('bildirim açan yok'); sys.exit()
-prog = {no(d): alan(d) for d in liste('program')}
 try:
     dur = alan(rq(f'{B}/ayarlar/bildirim'))
     gorulen, hatir, ilk = set(dur.get('gorulen') or []), set(dur.get('hatir') or []), False
@@ -68,31 +79,63 @@ except urllib.error.HTTPError as e:
     pgor, pilk = set(), True
     sabah = dogum = odeme = ''
     sgor = set()
-kul = {no(d): alan(d) for d in liste('kullanicilar')}
-cih = [(d['name'], alan(d)) for d in liste('cihaz')]
+sayi = {'gonderilen': 0, 'silinen': 0}
+class Tembel:
+    # Kişiler ve cihazlar: ilk gerektiğinde bir kez okunur
+    @property
+    def kul(self):
+        if 'k' not in self.__dict__: self.k = {no(d): alan(d) for d in liste('kullanicilar')}
+        return self.k
+    @property
+    def cih(self):
+        if 'c' not in self.__dict__: self.c = [(d['name'], alan(d)) for d in liste('cihaz')]
+        return self.c
+O = Tembel()
+TAM = simdi.hour == 5 and simdi.minute < 10  # günde bir kez her şey baştan okunur: sayımın göremediği bir fark kaldıysa kapanır
+def dene(f, yoksa):
+    # Sorgu ya da sayım çalışmazsa eskisi gibi tamamı okunur; bildirimler kesilmez
+    try: return f()
+    except (urllib.error.URLError, KeyError, IndexError, ValueError) as e: print('Sorgu yapılamadı:', getattr(e, 'code', type(e).__name__)); return yoksa
+def acik_kayitlar(c, bitmis, acik, gor, bilinmiyor):
+    # Döner: (kayıtlar, tamamı mı). Biten kayıt sayısı aynıysa ve açıkken görülen hiçbir kayıt eksilmediyse yalnız açıklar yeter.
+    def kisa():
+        L = {no(d): alan(d) for d in sorgu(c, 'durum', 'IN', {'arrayValue': {'values': [{'stringValue': x} for x in acik]}})}
+        G = [a.split('|') for a in gor if a.count('|') == 1]
+        bit = sum(d == bitmis for _, d in G)
+        return L if all((i in L) == (d != bitmis) for i, d in G) and adet(c, 'durum', bitmis) == bit and adet(c) == len(L) + bit else None
+    L = None if bilinmiyor or TAM else dene(kisa, None)
+    if L is not None: return L, False
+    return {no(d): alan(d) for d in liste(c)}, True
+hafta = (simdi.date() - datetime.timedelta(days=7)).isoformat()  # geçmiş haftanın notları da doğrudan görülsün
+def kisa_program():
+    L = {no(d): alan(d) for d in sorgu('program', 'tarih', 'GREATER_THAN_OR_EQUAL', {'stringValue': hafta})}
+    return L if set(L) <= gorulen and adet('program') == len(gorulen) else None
+prog = None if ilk or TAM else dene(kisa_program, None)
+if prog is None: prog = {no(d): alan(d) for d in liste('program')}; yeni_gor = set(prog)
+else: yeni_gor = gorulen
 # Yönetici kim? Manisa: YONETICI_UID; tanımlı değilse kullanicilar'da olmayan. Şube: cihaz kaydındaki doğrulanmış
 # e-postası (e) panelde yazan yöneticininkiyle aynı olan; yöneticisi değişen şubede eskisi bildirim alamaz.
 def sade(e):
     a, _, b = str(e or '').strip().lower().partition('@')
     return (a.replace('.', '') if b in ('gmail.com', 'googlemail.com') else a) + '@' + b
 YE = sade(os.environ.get('SUBE_EPOSTA')) if SUBE else '@'
-YONS = {c.get('uid') for _, c in cih if YE != '@' and sade(c.get('e')) == YE}
-def yon_mu(u): return u in YONS if SUBE else (u == YON if YON else u not in kul)
-tem = {u for u, k in kul.items() if k.get('rol') != 'yonetim'}  # rolü yönetim olmayan herkes kısıtlı
-sayi = {'gonderilen': 0, 'silinen': 0}
+def yon_mu(u):
+    if SUBE: return YE != '@' and any(c.get('uid') == u and sade(c.get('e')) == YE for _, c in O.cih)
+    return u == YON if YON else u not in O.kul
+def tem(u): return u in O.kul and O.kul[u].get('rol') != 'yonetim'  # rolü yönetim olmayan herkes kısıtlı
 def kim(u):
     # Yönetici kişi adıyla değil göreviyle görünür
-    a = (kul[u].get('ad') or '') if u in kul else ('Şube Personeli' if u else '')
+    a = (O.kul[u].get('ad') or '') if u and u in O.kul else ('Şube Personeli' if u else '')
     return 'Şube Personeli' if a.lower().startswith('ebubek') else a
 def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=False):
     # kime: None = yönetim (temsilciler hariç herkes), 'yonetici' = yalnızca yönetici, başka değer = o kullanıcı (uid)
-    for ad, c in cih:
+    for ad, c in O.cih:
         u = c.get('uid')
         if not u or (haric and u == haric): continue
         yon = yon_mu(u)
         # Yönetici dışında yalnızca onaylı kişiler alır: silinen, bekleyen ve kapalı hesaplar almaz.
-        if not yon and kul.get(u, {}).get('durum') != 'onayli': continue
-        if kime is None and u in tem and not yon: continue
+        if not yon and O.kul.get(u, {}).get('durum') != 'onayli': continue
+        if kime is None and tem(u) and not yon: continue
         if kime == 'yonetici' and not yon: continue
         if kime not in (None, 'yonetici') and u != kime: continue
         n = {'title': baslik[:100], 'body': govde[:300], 'icon': '/ikon192.png', 'tag': etiket}
@@ -131,7 +174,7 @@ if not ilk:
 # 2) Saatli hatırlatmalar (1 saat ve 30 dakika önce)
 olay = [(i, x.get('tarih'), x.get('saat'), x.get('baslik', ''), x.get('yer', '')) for i, x in prog.items() if x.get('tur') != 'not']
 isy = []
-for d in liste('isyerleri'):
+for d in liste('isyerleri') if simdi.hour >= 5 else ():  # gece yarısı oturum hatırlatması olmaz
     w = alan(d); isy.append(dict(w, id=no(d)))
     for j, o in enumerate(sorted(w.get('oturumlar') or [], key=lambda o: o.get('tarih') or '')):
         if isinstance(o, dict):
@@ -156,8 +199,8 @@ for i, tarih, saat, baslik, yer in olay:
             break
 yeni_hatir |= {a for a in hatir if f'|{bugun}|' in a}
 # 3) Talimatlar
-tal = {no(d): alan(d) for d in liste('talimatlar')}
-yeni_tgor, tsay = set(), 0
+tal, tam = acik_kayitlar('talimatlar', 'yapildi', ('yeni', 'alindi', 'yapiliyor'), tgor, tilk)
+yeni_tgor, tsay = set() if tam else {a for a in tgor if a.split('|')[0] not in tal}, 0
 DURUM = {'alindi': 'talimatınızı gördü', 'yapiliyor': 'talimatınız üzerinde çalışıyor', 'yapildi': 'talimatınızı tamamladı'}
 for i, x in tal.items():
     d, metin, ver = x.get('durum') or 'yeni', x.get('metin', ''), x.get('veren')
@@ -179,8 +222,8 @@ for i, x in tal.items():
                 yeni_tgor.add(r)
     yeni_tgor |= {r for r in tgor if r.startswith(f'{i}|r|')}
 # 4) Temsilci talepleri
-tlp = {no(d): alan(d) for d in liste('talepler')}
-yeni_pgor, psay = set(), 0
+tlp, tam = acik_kayitlar('talepler', 'cozuldu', ('yeni', 'inceleniyor'), pgor, pilk)
+yeni_pgor, psay = set() if tam else {a for a in pgor if a.split('|')[0] not in tlp}, 0
 for i, x in tlp.items():
     d, konu, gon = x.get('durum') or 'yeni', x.get('konu', ''), x.get('gonderen')
     a = f'{i}|{d}'
@@ -188,7 +231,7 @@ for i, x in tlp.items():
     if a in pgor or pilk: continue
     if d == 'yeni':
         gonder(f"Yeni temsilci talebi: {x.get('isyeriAd', '')}", f"{x.get('gonderenAd', '')}: {konu}", 'tp-' + i, link='#talepler'); psay += 1
-    elif d in ('inceleniyor', 'cozuldu') and gon in kul:
+    elif d in ('inceleniyor', 'cozuldu') and gon in O.kul:
         if d == 'inceleniyor':
             gonder('Talebiniz inceleniyor', konu, 'tpd-' + i, kime=gon, link='#taleplerim')
         else:
@@ -225,12 +268,12 @@ if not ilk and dogum != bugun and 9 <= simdi.hour < 12:
     try:
         t = simdi.date(); artik = (t + datetime.timedelta(days=1)).month
         gunler = {(t.day, t.month)} | ({(29, 2)} if (t.day, t.month) == (28, 2) and artik == 3 else set())  # 29 Şubat, artık olmayan yılda 28'inde
-        acik = lambda u: yon_mu(u) or kul.get(u, {}).get('durum') == 'onayli'
+        acik = lambda u: yon_mu(u) or O.kul.get(u, {}).get('durum') == 'onayli'
         D = sorted((x.get('ad') or '', no(d)) for d in liste('dogum') for x in [alan(d)]
             if x.get('aktif') is True and acik(no(d)) and x.get('t') in ('yk', 'gv') and all(str(x.get(a) or '').isdigit() for a in ('gun', 'ay')) and (int(x['gun']), int(x['ay'])) in gunler)
         yeni_dogum = bugun  # liste okundu: gönderim yarıda kalsa da aynı gün tekrarlanmaz
-        for u in {c.get('uid') for _, c in cih if c.get('uid')} if D else ():
-            if not yon_mu(u) and u in kul and kul[u].get('rol') not in ('yonetim', 'temsilci'): continue
+        for u in {c.get('uid') for _, c in O.cih if c.get('uid')} if D else ():
+            if not yon_mu(u) and u in O.kul and O.kul[u].get('rol') not in ('yonetim', 'temsilci'): continue
             A = [ad for ad, i in D if i != u and ad]  # kişiye kendi doğum günü bildirilmez
             if A: gonder('Bugün doğum günü' if len(A) == 1 else f'Bugün {len(A)} doğum günü', ', '.join(A), 'dg-' + bugun, kime=u, link='#dogumgunu'); dsay += 1
     except Exception as e:
@@ -277,9 +320,9 @@ if not SUBE and not ilk and odeme != bugun and simdi.hour >= 9:
         yeni_odeme = bugun
     except Exception as e:
         print('Ödeme hatırlatma hatası:', type(e).__name__)
-if ilk or yeni_odeme != odeme or yeni_sgor != sgor or yeni_dogum != dogum or yeni_sabah != sabah or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
+if ilk or yeni_odeme != odeme or yeni_sgor != sgor or yeni_dogum != dogum or yeni_sabah != sabah or yeni_gor != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
     v = lambda S: {'arrayValue': {'values': [{'stringValue': s} for s in sorted(S)]}}
-    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}, 'dogum': {'stringValue': yeni_dogum}, 'sube': v(yeni_sgor), 'odeme': {'stringValue': yeni_odeme}}}, 'PATCH')
+    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(yeni_gor), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}, 'dogum': {'stringValue': yeni_dogum}, 'sube': v(yeni_sgor), 'odeme': {'stringValue': yeni_odeme}}}, 'PATCH')
 print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sabah:', ssay, 'doğum günü:', dsay, 'şube:', sbsay, 'ödeme:', osay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
 # 9) Şubeler: her biri ayrı süreçte; birinin hatası ötekini de Manisa'yı da etkilemez
 if not SUBE:
