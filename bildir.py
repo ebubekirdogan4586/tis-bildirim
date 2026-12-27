@@ -15,7 +15,7 @@
 # OKUMA TASARRUFU: program, talimat ve taleplerin tamamı yalnız bir şey değişince okunur. Değişiklik, sayımla ve açık
 #    kayıtlarla anlaşılır (acik_kayitlar). Kişiler ve cihazlar yalnız bildirim gönderilecekse okunur.
 # Günlüğe yalnızca sayılar yazılır; program bilgisi ve şube adı yazılmaz (bu depo herkese açık).
-import os, sys, json, datetime, subprocess, tempfile, urllib.request, urllib.error
+import http.client, os, sys, json, datetime, subprocess, tempfile, urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 MANISA, SUBELER = 'tis-takip-b0201', 'sendika-perosnel'
 P = os.environ.get('PROJE') or MANISA
@@ -95,7 +95,7 @@ TAM = simdi.hour == 5 and simdi.minute < 10  # günde bir kez her şey baştan o
 def dene(f, yoksa):
     # Sorgu ya da sayım çalışmazsa eskisi gibi tamamı okunur; bildirimler kesilmez
     try: return f()
-    except (urllib.error.URLError, KeyError, IndexError, ValueError) as e: print('Sorgu yapılamadı:', getattr(e, 'code', type(e).__name__)); return yoksa
+    except (OSError, http.client.HTTPException, KeyError, IndexError, ValueError) as e: print('Sorgu yapılamadı:', getattr(e, 'code', type(e).__name__)); return yoksa
 def acik_kayitlar(c, bitmis, acik, gor, bilinmiyor):
     # Döner: (kayıtlar, tamamı mı). Biten kayıt sayısı aynıysa ve açıkken görülen hiçbir kayıt eksilmediyse yalnız açıklar yeter.
     def kisa():
@@ -129,6 +129,7 @@ def kim(u):
     return 'Şube Personeli' if a.lower().startswith('ebubek') else a
 def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=False):
     # kime: None = yönetim (temsilciler hariç herkes), 'yonetici' = yalnızca yönetici, başka değer = o kullanıcı (uid)
+    O.kul  # kişiler ilk gönderimden önce okunsun: okuma hata verirse yarım gönderim olmasın
     for ad, c in O.cih:
         u = c.get('uid')
         if not u or (haric and u == haric): continue
