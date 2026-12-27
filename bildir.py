@@ -8,13 +8,19 @@
 # 6) Doğum günleri: her sabah 09:00'da yönetim, denetleme, disiplin, komite ve temsilciler birbirinin doğum gününü öğrenir.
 #    Üyelerinki için bildirim gitmez.
 # 7) Şubeler: kurulan, kullanım sınırına yaklaşan ya da sınırı aşıp duran şube yalnızca yöneticiye bildirilir.
+# 8) Şube ödemeleri: ödeme gününden 3 gün önce ve geciktiği ilk gün yalnızca yöneticiye (her sabah 09:00'dan sonra bir kez).
+# 9) Manisa bitince aynı betik her şubenin kendi kasası için ayrı çalışır (PROJE, KASA, SITE); 5, 7 ve 8 dışındaki farklar yalnız adrestir.
+#    Hiç bildirim açılmamış ve durdurulmuş şubede bir şey yapılmaz.
 #    Temsilciler program, not ve hatırlatma bildirimi almaz.
-# Günlüğe yalnızca sayılar yazılır; program bilgisi yazılmaz.
-import os, json, datetime, subprocess, tempfile, urllib.request, urllib.error
-P = 'tis-takip-b0201'
-B = f'https://firestore.googleapis.com/v1/projects/{P}/databases/(default)/documents'
+# Günlüğe yalnızca sayılar yazılır; program bilgisi ve şube adı yazılmaz (bu depo herkese açık).
+import os, sys, json, datetime, subprocess, tempfile, urllib.request, urllib.error
+from concurrent.futures import ThreadPoolExecutor
+MANISA, SUBELER = 'tis-takip-b0201', 'sendika-perosnel'
+P = os.environ.get('PROJE') or MANISA
+KASA, SITE, SUBE = os.environ.get('KASA') or '(default)', os.environ.get('SITE') or P, P != MANISA
+B = f'https://firestore.googleapis.com/v1/projects/{P}/databases/{KASA}/documents'
 T = os.environ['TOKEN']
-YON = os.environ.get('YONETICI_UID', '').strip()
+YON = '' if SUBE else os.environ.get('YONETICI_UID', '').strip()
 def rq(u, d=None, m=None):
     r = urllib.request.Request(u, json.dumps(d).encode() if d is not None else None,
         {'Authorization': 'Bearer ' + T, 'Content-Type': 'application/json'}, method=m)
@@ -37,6 +43,12 @@ GUN = ['Pazartesi','Salı','Çarşamba','Perşembe','Cuma','Cumartesi','Pazar']
 simdi = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).replace(tzinfo=None)
 bugun = simdi.date().isoformat()
 yarin = (simdi.date() + datetime.timedelta(days=1)).isoformat()
+if SUBE:
+    try:
+        if alan(rq(f'{B}/ayarlar/durum')).get('kapali') is True: print('kapalı'); sys.exit()
+    except urllib.error.HTTPError as e:
+        if e.code != 404: raise
+    if not liste('cihaz'): print('bildirim açan yok'); sys.exit()  # ilk kişi açınca eski kayıtlar sessizce görülmüş sayılır
 prog = {no(d): alan(d) for d in liste('program')}
 try:
     dur = alan(rq(f'{B}/ayarlar/bildirim'))
@@ -46,12 +58,13 @@ try:
     sabah = dur.get('sabah') or ''
     dogum = dur.get('dogum') or ''
     sgor = set(dur.get('sube') or [])
+    odeme = dur.get('odeme') or ''
 except urllib.error.HTTPError as e:
     if e.code != 404: raise
     gorulen, hatir, ilk = set(), set(), True
     tgor, tilk = set(), True
     pgor, pilk = set(), True
-    sabah = dogum = ''
+    sabah = dogum = odeme = ''
     sgor = set()
 kul = {no(d): alan(d) for d in liste('kullanicilar')}
 cih = [(d['name'], alan(d)) for d in liste('cihaz')]
@@ -78,7 +91,7 @@ def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=F
         m = {'message': {'token': c.get('token'), 'webpush': {
             'headers': {'Urgency': 'high'} if acil else {},
             'notification': n,
-            'fcm_options': {'link': f'https://{P}.firebaseapp.com/{link}'}}}}
+            'fcm_options': {'link': f'https://{SITE}.firebaseapp.com/{link}'}}}}
         try:
             rq(f'https://fcm.googleapis.com/v1/projects/{P}/messages:send', m); sayi['gonderilen'] += 1
         except urllib.error.HTTPError as e:
@@ -216,6 +229,7 @@ if not ilk and dogum != bugun and 9 <= simdi.hour < 12:
 # 7) Şubeler: haber dosyasında yalnızca şube kimliği vardır, adı Manisa'nın kaydından okunur
 yeni_sgor, sbsay = sgor, 0
 try:
+    if SUBE: raise StopIteration
     with urllib.request.urlopen('https://sendika-perosnel.web.app/k/haber.json', timeout=15) as f: H = json.load(f)
     H = [(str(i), t, f'{i}|{t}|{z}') for i, t, z in H if t in ('kuruldu', 'uyari', 'sinir')]
     yeniler = [h for h in H if h[2] not in sgor]; okunan = {h[2] for h in H}
@@ -227,9 +241,49 @@ try:
         else: gonder(f'{n} durduruldu', 'Aylık kullanım sınırı aşıldı. Yeniden açmak için dokunun.', 'sb-' + i, kime='yonetici', link='#admin-sube-' + i, acil=True)
         sbsay += 1
     yeni_sgor = okunan
+except StopIteration: pass
 except Exception as e:
     print('Şube haberi okunamadı:', type(e).__name__)
-if ilk or yeni_sgor != sgor or yeni_dogum != dogum or yeni_sabah != sabah or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
+# 8) Şube ödemeleri. Hesap, uygulamadaki subeler.js ile aynıdır: durdurulduğu günden sonraki vadelere borç yazılmaz
+def vade(ilk_gun, i):
+    y, a, g = map(int, ilk_gun.split('-')); t = a - 1 + i; y, a = y + t // 12, t % 12 + 1
+    son = (datetime.date(y + a // 12, a % 12 + 1, 1) - datetime.timedelta(days=1)).day
+    return f'{y}-{a:02d}-{min(g, son):02d}'
+def odenmemis(x, son_gun):
+    od, D, i = {o.get('v') for o in x.get('odenen') or []}, [], 0
+    while x.get('ilk') and i < 1200:
+        d = vade(x['ilk'], i); i += 1
+        if d > son_gun: break
+        if d not in od and not any(y['b'] < d and (not y.get('s') or d < y['s']) for y in x.get('dur') or []): D.append(d)
+    return D
+yeni_odeme, osay = odeme, 0
+if not SUBE and not ilk and odeme != bugun and simdi.hour >= 9:
+    try:
+        gun_ekle = lambda n: (simdi.date() + datetime.timedelta(days=n)).isoformat()
+        for d in liste('subeler'):
+            x = alan(d); D = odenmemis(x, gun_ekle(3))
+            tl = lambda v: f"{int(float(([u for u in x.get('ucretler') or [] if u['b'] <= v] or [{'t': 0}])[-1]['t'])):,}".replace(',', '.') + ' TL (KDV hariç)'
+            for v, bas in ((gun_ekle(3), 'Ödemeye 3 gün'), (gun_ekle(-1), 'Ödeme gecikti')):
+                if v in D: gonder(f"{bas}: {x.get('ad', '')}", f"{zaman(v, '')}, {tl(v)}", f'od-{no(d)}-{v}', kime='yonetici', link='#admin-sube-' + no(d)); osay += 1
+        yeni_odeme = bugun
+    except Exception as e:
+        print('Ödeme hatırlatma hatası:', type(e).__name__)
+if ilk or yeni_odeme != odeme or yeni_sgor != sgor or yeni_dogum != dogum or yeni_sabah != sabah or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
     v = lambda S: {'arrayValue': {'values': [{'stringValue': s} for s in sorted(S)]}}
-    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}, 'dogum': {'stringValue': yeni_dogum}, 'sube': v(yeni_sgor)}}, 'PATCH')
-print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sabah:', ssay, 'doğum günü:', dsay, 'şube:', sbsay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
+    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}, 'dogum': {'stringValue': yeni_dogum}, 'sube': v(yeni_sgor), 'odeme': {'stringValue': yeni_odeme}}}, 'PATCH')
+print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sabah:', ssay, 'doğum günü:', dsay, 'şube:', sbsay, 'ödeme:', osay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
+# 9) Şubeler: her biri ayrı süreçte; birinin hatası ötekini de Manisa'yı da etkilemez
+if not SUBE:
+    try:
+        o = rq(f'https://firestore.googleapis.com/v1/projects/{SUBELER}/databases/(default)/documents/kurulum?pageSize=300')
+        S = [('(default)', 'sendika-personel')] + [(k['kasa'], k['site']) for k in map(alan, o.get('documents', [])) if k.get('hazir') is True]
+        def calis(k):
+            try: c = subprocess.run([sys.executable, os.path.abspath(__file__)], env={**os.environ, 'PROJE': SUBELER, 'KASA': k[0], 'SITE': k[1]}, capture_output=True, text=True, timeout=90)
+            except subprocess.TimeoutExpired: return 'hata: süre doldu'
+            return c.stdout.strip().replace('\n', ' | ') if c.returncode == 0 else 'hata: ' + ((c.stderr.strip().splitlines() or ['?'])[-1].split(':')[0])
+        with ThreadPoolExecutor(5) as H: S = list(H.map(calis, S))
+        for i, y in enumerate(S, 1): print(f'şube {i}:', y)
+    except urllib.error.HTTPError as e:
+        print('Şubelere erişilemedi', e.code)
+    except Exception as e:
+        print('Şube bildirimi hatası:', type(e).__name__)
