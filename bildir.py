@@ -7,7 +7,7 @@
 #    Süreler uygulamanın kendi hesabıyla bulunur (sabah.js, canlı index.html).
 # 6) Doğum günleri: her sabah 09:00'da yönetim, denetleme, disiplin, komite ve temsilciler birbirinin doğum gününü öğrenir.
 #    Üyelerinki için bildirim gitmez.
-# 7) Şubeler: kurulan ya da kullanım sınırı aşıldığı için duran şube yalnızca yöneticiye bildirilir.
+# 7) Şubeler: kurulan, kullanım sınırına yaklaşan ya da sınırı aşıp duran şube yalnızca yöneticiye bildirilir.
 #    Temsilciler program, not ve hatırlatma bildirimi almaz.
 # Günlüğe yalnızca sayılar yazılır; program bilgisi yazılmaz.
 import os, json, datetime, subprocess, tempfile, urllib.request, urllib.error
@@ -217,12 +217,13 @@ if not ilk and dogum != bugun and 9 <= simdi.hour < 12:
 yeni_sgor, sbsay = sgor, 0
 try:
     with urllib.request.urlopen('https://sendika-perosnel.web.app/k/haber.json', timeout=15) as f: H = json.load(f)
-    H = [(str(i), t, f'{i}|{t}|{z}') for i, t, z in H if t in ('kuruldu', 'sinir')]
+    H = [(str(i), t, f'{i}|{t}|{z}') for i, t, z in H if t in ('kuruldu', 'uyari', 'sinir')]
     yeniler = [h for h in H if h[2] not in sgor]; okunan = {h[2] for h in H}
     ad = {no(d): alan(d).get('ad') for d in liste('subeler')} if yeniler else {}
     for i, t, a in yeniler:
         n = ad.get(i) or 'Örnek Şube'
         if t == 'kuruldu': gonder(f'{n} hazır', 'Giriş linkini şube yöneticisine gönderebilirsiniz.', 'sb-' + i, kime='yonetici', link='#admin-sube-' + i)
+        elif t == 'uyari': gonder(f'{n} çok kullanılıyor', 'Aylık kullanım sınırının yarısını geçti. Sınıra ulaşırsa şube durur.', 'sb-' + i, kime='yonetici', link='#admin-sube-' + i)
         else: gonder(f'{n} durduruldu', 'Aylık kullanım sınırı aşıldı. Yeniden açmak için dokunun.', 'sb-' + i, kime='yonetici', link='#admin-sube-' + i, acil=True)
         sbsay += 1
     yeni_sgor = okunan
