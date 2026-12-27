@@ -7,6 +7,7 @@
 #    Süreler uygulamanın kendi hesabıyla bulunur (sabah.js, canlı index.html).
 # 6) Doğum günleri: her sabah 09:00'da yönetim, denetleme, disiplin, komite ve temsilciler birbirinin doğum gününü öğrenir.
 #    Üyelerinki için bildirim gitmez.
+# 7) Şubeler: kurulan ya da kullanım sınırı aşıldığı için duran şube yalnızca yöneticiye bildirilir.
 #    Temsilciler program, not ve hatırlatma bildirimi almaz.
 # Günlüğe yalnızca sayılar yazılır; program bilgisi yazılmaz.
 import os, json, datetime, subprocess, tempfile, urllib.request, urllib.error
@@ -44,12 +45,14 @@ try:
     pgor, pilk = set(dur.get('talep') or []), 'talep' not in dur
     sabah = dur.get('sabah') or ''
     dogum = dur.get('dogum') or ''
+    sgor = set(dur.get('sube') or [])
 except urllib.error.HTTPError as e:
     if e.code != 404: raise
     gorulen, hatir, ilk = set(), set(), True
     tgor, tilk = set(), True
     pgor, pilk = set(), True
     sabah = dogum = ''
+    sgor = set()
 kul = {no(d): alan(d) for d in liste('kullanicilar')}
 cih = [(d['name'], alan(d)) for d in liste('cihaz')]
 tem = {u for u, k in kul.items() if k.get('rol') != 'yonetim'}  # rolü yönetim olmayan herkes kısıtlı
@@ -210,7 +213,22 @@ if not ilk and dogum != bugun and 9 <= simdi.hour < 12:
             if A: gonder('Bugün doğum günü' if len(A) == 1 else f'Bugün {len(A)} doğum günü', ', '.join(A), 'dg-' + bugun, kime=u, link='#dogumgunu'); dsay += 1
     except Exception as e:
         print('Doğum günü hatası:', type(e).__name__)
-if ilk or yeni_dogum != dogum or yeni_sabah != sabah or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
+# 7) Şubeler: haber dosyasında yalnızca şube kimliği vardır, adı Manisa'nın kaydından okunur
+yeni_sgor, sbsay = sgor, 0
+try:
+    with urllib.request.urlopen('https://sendika-perosnel.web.app/k/haber.json', timeout=15) as f: H = json.load(f)
+    H = [(str(i), t, f'{i}|{t}|{z}') for i, t, z in H if t in ('kuruldu', 'sinir')]
+    yeniler = [h for h in H if h[2] not in sgor]; okunan = {h[2] for h in H}
+    ad = {no(d): alan(d).get('ad') for d in liste('subeler')} if yeniler else {}
+    for i, t, a in yeniler:
+        n = ad.get(i) or 'Örnek Şube'
+        if t == 'kuruldu': gonder(f'{n} hazır', 'Giriş linkini şube yöneticisine gönderebilirsiniz.', 'sb-' + i, kime='yonetici', link='#admin-sube-' + i)
+        else: gonder(f'{n} durduruldu', 'Aylık kullanım sınırı aşıldı. Yeniden açmak için dokunun.', 'sb-' + i, kime='yonetici', link='#admin-sube-' + i, acil=True)
+        sbsay += 1
+    yeni_sgor = okunan
+except Exception as e:
+    print('Şube haberi okunamadı:', type(e).__name__)
+if ilk or yeni_sgor != sgor or yeni_dogum != dogum or yeni_sabah != sabah or set(prog) != gorulen or yeni_hatir != hatir or yeni_tgor != tgor or tilk or yeni_pgor != pgor or pilk:
     v = lambda S: {'arrayValue': {'values': [{'stringValue': s} for s in sorted(S)]}}
-    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}, 'dogum': {'stringValue': yeni_dogum}}}, 'PATCH')
-print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sabah:', ssay, 'doğum günü:', dsay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
+    rq(f'{B}/ayarlar/bildirim', {'fields': {'gorulen': v(prog), 'hatir': v(yeni_hatir), 'talimat': v(yeni_tgor), 'talep': v(yeni_pgor), 'sabah': {'stringValue': yeni_sabah}, 'dogum': {'stringValue': yeni_dogum}, 'sube': v(yeni_sgor)}}, 'PATCH')
+print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sabah:', ssay, 'doğum günü:', dsay, 'şube:', sbsay, 'gönderilen:', sayi['gonderilen'], 'silinen cihaz:', sayi['silinen'], 'ilk çalışma' if ilk else '')
