@@ -48,7 +48,9 @@ if SUBE:
         if alan(rq(f'{B}/ayarlar/durum')).get('kapali') is True: print('kapalı'); sys.exit()
     except urllib.error.HTTPError as e:
         if e.code != 404: raise
-    if not liste('cihaz'): print('bildirim açan yok'); sys.exit()  # ilk kişi açınca eski kayıtlar sessizce görülmüş sayılır
+    if not liste('cihaz'):
+        rq(f'{B}/ayarlar/bildirim', m='DELETE')  # sonradan biri açınca ilk çalışma sayılsın, eski kayıtlar topluca gitmesin
+        print('bildirim açan yok'); sys.exit()
 prog = {no(d): alan(d) for d in liste('program')}
 try:
     dur = alan(rq(f'{B}/ayarlar/bildirim'))
@@ -68,6 +70,14 @@ except urllib.error.HTTPError as e:
     sgor = set()
 kul = {no(d): alan(d) for d in liste('kullanicilar')}
 cih = [(d['name'], alan(d)) for d in liste('cihaz')]
+# Yönetici kim? Manisa: YONETICI_UID; tanımlı değilse kullanicilar'da olmayan. Şube: cihaz kaydındaki doğrulanmış
+# e-postası (e) panelde yazan yöneticininkiyle aynı olan; yöneticisi değişen şubede eskisi bildirim alamaz.
+def sade(e):
+    a, _, b = str(e or '').strip().lower().partition('@')
+    return (a.replace('.', '') if b in ('gmail.com', 'googlemail.com') else a) + '@' + b
+YE = sade(os.environ.get('SUBE_EPOSTA')) if SUBE else '@'
+YONS = {c.get('uid') for _, c in cih if YE != '@' and sade(c.get('e')) == YE}
+def yon_mu(u): return u in YONS if SUBE else (u == YON if YON else u not in kul)
 tem = {u for u, k in kul.items() if k.get('rol') != 'yonetim'}  # rolü yönetim olmayan herkes kısıtlı
 sayi = {'gonderilen': 0, 'silinen': 0}
 def kim(u):
@@ -79,8 +89,7 @@ def gonder(baslik, govde, etiket, haric=None, kime=None, link='#program', acil=F
     for ad, c in cih:
         u = c.get('uid')
         if not u or (haric and u == haric): continue
-        # Yönetici: YONETICI_UID tanımlıysa yalnızca o; tanımlı değilse eski davranış (kullanicilar'da olmayan).
-        yon = (u == YON) if YON else (u not in kul)
+        yon = yon_mu(u)
         # Yönetici dışında yalnızca onaylı kişiler alır: silinen, bekleyen ve kapalı hesaplar almaz.
         if not yon and kul.get(u, {}).get('durum') != 'onayli': continue
         if kime is None and u in tem and not yon: continue
@@ -216,12 +225,12 @@ if not ilk and dogum != bugun and 9 <= simdi.hour < 12:
     try:
         t = simdi.date(); artik = (t + datetime.timedelta(days=1)).month
         gunler = {(t.day, t.month)} | ({(29, 2)} if (t.day, t.month) == (28, 2) and artik == 3 else set())  # 29 Şubat, artık olmayan yılda 28'inde
-        acik = lambda u: u == YON or kul.get(u, {}).get('durum') == 'onayli' or (not YON and u not in kul)
+        acik = lambda u: yon_mu(u) or kul.get(u, {}).get('durum') == 'onayli'
         D = sorted((x.get('ad') or '', no(d)) for d in liste('dogum') for x in [alan(d)]
             if x.get('aktif') is True and acik(no(d)) and x.get('t') in ('yk', 'gv') and all(str(x.get(a) or '').isdigit() for a in ('gun', 'ay')) and (int(x['gun']), int(x['ay'])) in gunler)
         yeni_dogum = bugun  # liste okundu: gönderim yarıda kalsa da aynı gün tekrarlanmaz
         for u in {c.get('uid') for _, c in cih if c.get('uid')} if D else ():
-            if u != YON and u in kul and kul[u].get('rol') not in ('yonetim', 'temsilci'): continue
+            if not yon_mu(u) and u in kul and kul[u].get('rol') not in ('yonetim', 'temsilci'): continue
             A = [ad for ad, i in D if i != u and ad]  # kişiye kendi doğum günü bildirilmez
             if A: gonder('Bugün doğum günü' if len(A) == 1 else f'Bugün {len(A)} doğum günü', ', '.join(A), 'dg-' + bugun, kime=u, link='#dogumgunu'); dsay += 1
     except Exception as e:
@@ -276,9 +285,9 @@ print('yeni:', yeni, 'hatırlatma:', hat, 'talimat:', tsay, 'talep:', psay, 'sab
 if not SUBE:
     try:
         o = rq(f'https://firestore.googleapis.com/v1/projects/{SUBELER}/databases/(default)/documents/kurulum?pageSize=300')
-        S = [('(default)', 'sendika-personel')] + [(k['kasa'], k['site']) for k in map(alan, o.get('documents', [])) if k.get('hazir') is True]
+        S = [('(default)', 'sendika-personel', '')] + [(k['kasa'], k['site'], k.get('eposta') or '') for k in map(alan, o.get('documents', [])) if k.get('hazir') is True]
         def calis(k):
-            try: c = subprocess.run([sys.executable, os.path.abspath(__file__)], env={**os.environ, 'PROJE': SUBELER, 'KASA': k[0], 'SITE': k[1]}, capture_output=True, text=True, timeout=90)
+            try: c = subprocess.run([sys.executable, os.path.abspath(__file__)], env={**os.environ, 'PROJE': SUBELER, 'KASA': k[0], 'SITE': k[1], 'SUBE_EPOSTA': k[2]}, capture_output=True, text=True, timeout=90)
             except subprocess.TimeoutExpired: return 'hata: süre doldu'
             return c.stdout.strip().replace('\n', ' | ') if c.returncode == 0 else 'hata: ' + ((c.stderr.strip().splitlines() or ['?'])[-1].split(':')[0])
         with ThreadPoolExecutor(5) as H: S = list(H.map(calis, S))
