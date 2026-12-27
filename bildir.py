@@ -167,7 +167,7 @@ yeni = 0
 if not ilk:
     for i, x in prog.items():
         if i in gorulen: continue
-        k = kim(x.get('ekleyen'))
+        k = 'Destek' if SUBE and x.get('ekleyenAd') == 'Destek' else kim(x.get('ekleyen'))  # şubeye merkezden girip ekleyen
         if x.get('tur') == 'not':
             gonder(f"{k} not ekledi" if k else 'Yeni not eklendi', x.get('baslik', ''), 'n-' + i, x.get('ekleyen')); yeni += 1
         elif (x.get('tarih') or '') >= bugun:
